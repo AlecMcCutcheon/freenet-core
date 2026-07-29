@@ -1,5 +1,6 @@
 pub mod auto_update;
 pub mod daemon_control;
+pub mod local_protect_cmd;
 pub mod report;
 pub mod rollback;
 pub mod secrets_cmd;

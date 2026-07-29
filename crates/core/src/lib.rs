@@ -52,6 +52,10 @@ mod topology;
 /// peer-side load-shedding. See `docs/design/contract-hardening.md`.
 mod governance;
 
+/// Local (node-only) contract protect + capability advertisement.
+/// See `docs/proposals/local-contract-protect.md` (Freenet workspace).
+pub mod local_protect;
+
 /// Tracing and loging infrastructure. Includes our custom event log register. Tracing collectors, etc.
 #[cfg_attr(test, allow(dead_code))]
 pub mod tracing;

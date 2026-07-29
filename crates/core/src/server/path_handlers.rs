@@ -1051,7 +1051,7 @@ pub(super) async fn contract_home(
     query_string: Option<String>,
     sub_path: Option<&str>,
     hosted_mode: bool,
-    cache: &WebappCache,
+cache: &WebappCache,
 ) -> Result<impl IntoResponse + use<>, WebSocketApiError> {
     let instance_id = ContractInstanceId::from_base58(&key).map_err(|err| {
         debug!("contract_home: Failed to parse contract key: {}", err);
@@ -1416,6 +1416,10 @@ pub(super) async fn variable_content(
         key, req_path
     );
     // compose the correct absolute path
+    // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+    // let instance_id =
+    //     ContractInstanceId::from_bytes(&key).map_err(|err| WebSocketApiError::InvalidParam {
+    // NEW CODE - TESTING: from_bytes → from_base58
     let instance_id =
         ContractInstanceId::from_base58(&key).map_err(|err| WebSocketApiError::InvalidParam {
             error_cause: format!("{err}"),
@@ -1750,6 +1754,10 @@ pub(super) async fn serve_sandbox_content(
 ) -> Result<impl IntoResponse + use<>, WebSocketApiError> {
     let page = sub_path.unwrap_or("index.html");
     debug!("serve_sandbox_content: serving iframe content for key: {key}, page: {page}");
+    // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+    // let instance_id =
+    //     ContractInstanceId::from_bytes(&key).map_err(|err| WebSocketApiError::InvalidParam {
+    // NEW CODE - TESTING: from_bytes → from_base58
     let instance_id =
         ContractInstanceId::from_base58(&key).map_err(|err| WebSocketApiError::InvalidParam {
             error_cause: format!("{err}"),
@@ -1769,6 +1777,24 @@ pub(super) async fn serve_sandbox_content(
         });
     }
     sandbox_content_body(&path, &key, api_version, page).await
+}
+
+/// Packaged website static file (Vite `assets/…`, root favicon, etc.) — not an
+/// SPA client route. Shared by shell/HTML detection and sandbox SPA fallback.
+pub(crate) fn is_static_web_asset_path(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    if lower.starts_with("assets/") || lower.contains("/assets/") {
+        return true;
+    }
+    // Root-level packaged files only (no `/` in path).
+    if lower.contains('/') {
+        return false;
+    }
+    const ROOT_EXTS: &[&str] = &[
+        ".js", ".mjs", ".cjs", ".css", ".map", ".wasm", ".png", ".jpg", ".jpeg",
+        ".gif", ".webp", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+    ];
+    ROOT_EXTS.iter().any(|ext| lower.ends_with(ext))
 }
 
 /// Reads a contract HTML page, rewrites paths, and injects the WebSocket shim
@@ -1805,11 +1831,35 @@ async fn sandbox_content_body(
         .map_err(|err| WebSocketApiError::NodeError {
             error_cause: format!("{err}"),
         })?;
-    let canonical_file = web_path
-        .canonicalize()
-        .map_err(|err| WebSocketApiError::NodeError {
-            error_cause: format!("Page not found: {page} ({err})"),
-        })?;
+
+    // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+    // let looks_like_spa_route = {
+    //     let lower = page.to_lowercase();
+    //     (lower.ends_with('/') || !lower.contains('.')) && page != "index.html" && !page.is_empty()
+    // };
+    // NEW CODE - TESTING: SPA fallback for deep links with filenames (…/README.md)
+    let looks_like_spa_route =
+        page != "index.html" && !page.is_empty() && !is_static_web_asset_path(page);
+    let mut spa_fallback = false;
+    let canonical_file = match web_path.canonicalize() {
+        Ok(p) => p,
+        Err(err) if looks_like_spa_route => {
+            spa_fallback = true;
+            let index = path.join("index.html");
+            index.canonicalize().map_err(|index_err| {
+                WebSocketApiError::NodeError {
+                    error_cause: format!(
+                        "Page not found: {page} ({err}); SPA fallback index.html also missing ({index_err})"
+                    ),
+                }
+            })?
+        }
+        Err(err) => {
+            return Err(WebSocketApiError::NodeError {
+                error_cause: format!("Page not found: {page} ({err})"),
+            });
+        }
+    };
     if !canonical_file.starts_with(&canonical_base) {
         return Err(WebSocketApiError::InvalidParam {
             error_cause: "Path traversal not allowed".to_string(),
@@ -1843,6 +1893,22 @@ async fn sandbox_content_body(
     body = body.replace("\"/./", &format!("\"{prefix}"));
     body = body.replace("'/./", &format!("'{prefix}"));
 
+// SPA fallback serves index.html under a deep URL (`…/r/repo`). Vite's
+    // `./assets/…` would otherwise resolve to `…/r/assets/…`. Pin document base
+    // to the contract root so CSS/JS/wasm load correctly (only when we fell back).
+    if spa_fallback {
+        let base_tag = format!(r#"<base href="{prefix}">"#);
+        let head_lower = body.to_ascii_lowercase();
+        if let Some(idx) = head_lower.find("<head>") {
+            body.insert_str(idx + "<head>".len(), &base_tag);
+        } else if let Some(idx) = head_lower.find("<head ") {
+            if let Some(rel_gt) = body[idx..].find('>') {
+                body.insert_str(idx + rel_gt + 1, &base_tag);
+            }
+        } else {
+            body = format!("{base_tag}{body}");
+        }
+    }
     // Inject the WebSocket shim, navigation interceptor, and title sync before
     // any other scripts. The shim overrides window.WebSocket so that
     // wasm-bindgen routes connections through the shell page's bridge. The
@@ -5029,11 +5095,7 @@ mod tests {
         );
         assert!(
             !html.contains("freenet.org"),
-            "shell page must not reference external origins (CORS). This is a \
-             plain substring check over the whole rendered page, including the \
-             inlined shell_bridge.js — so a COMMENT that merely mentions a \
-             freenet.org host trips it too. If that is what you hit, drop the \
-             hostname from the comment rather than loosening this assertion."
+            "shell page must not reference external origins (CORS)"
         );
         // Shell message handler must be present in bridge JS
         assert!(
@@ -7720,13 +7782,12 @@ mod tests {
     ///
     /// The shell `open_url` handler must accept `http:` URLs in addition to
     /// `https:`. The original https-only check silently dropped clicks on
-    /// markdown links to plain-HTTP services (the trigger was the Network
-    /// Telemetry dashboard linked from the Freenet River channel header,
-    /// plain HTTP at the time and since moved to
-    /// `https://telemetry.freenet.org/`) — the user clicked the link and
-    /// nothing happened, no console output, no popup, no error. The
-    /// localhost block stays so a pasted `http://127.0.0.1:NNNN/` link
-    /// can't be used to target services running on the reader's machine.
+    /// markdown links to plain-HTTP services (e.g. the Network Telemetry
+    /// dashboard `http://nova.locut.us:3133/` linked from the Freenet River
+    /// channel header) — the user clicked the link and nothing happened, no
+    /// console output, no popup, no error. The localhost block stays so a
+    /// pasted `http://127.0.0.1:NNNN/` link can't be used to target services
+    /// running on the reader's machine.
     #[test]
     fn shell_open_url_handler_accepts_http_and_https_but_blocks_localhost() {
         let js = SHELL_BRIDGE_JS;

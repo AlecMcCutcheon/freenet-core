@@ -9,6 +9,8 @@
 pub(crate) mod app_packaging;
 pub(crate) mod client_api;
 pub(crate) mod errors;
+#[cfg(feature = "git-raw")]
+pub(crate) mod git_raw;
 mod home_page;
 pub(crate) mod path_handlers;
 

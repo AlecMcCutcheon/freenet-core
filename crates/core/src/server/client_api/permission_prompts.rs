@@ -430,6 +430,7 @@ async fn pending_prompts(
                 "labels": labels,
                 "delegate_key": sanitize_display(&prompt.delegate_key, OVERLAY_KEY_CHARS_MAX),
                 "caller": caller_to_json(&prompt.caller),
+                "presentation": prompt.presentation.clone(),
             })
         })
         .collect();
@@ -988,6 +989,7 @@ fn snapshot_to_json(snapshot: &PromptSnapshot) -> serde_json::Value {
         "labels": labels,
         "delegate_key": sanitize_display(&snapshot.delegate_key, OVERLAY_KEY_CHARS_MAX),
         "caller": caller_to_json(&snapshot.caller),
+        "presentation": snapshot.presentation.clone(),
     })
 }
 
@@ -1075,6 +1077,7 @@ async fn permission_events(
                 labels: entry.value().labels.clone(),
                 delegate_key: entry.value().delegate_key.clone(),
                 caller: entry.value().caller.clone(),
+                presentation: entry.value().presentation.clone(),
             };
             Ok(Event::default()
                 .event("prompt_added")
@@ -1478,6 +1481,7 @@ mod tests {
                 delegate_key: delegate_key.to_string(),
                 caller,
                 response_tx: tx,
+            presentation: None,
             },
         );
         rx
@@ -1659,7 +1663,8 @@ mod tests {
                     delegate_key: "d".to_string(),
                     caller: webapp_caller("c"),
                     response_tx: tx,
-                },
+                presentation: None,
+            },
             );
         }
         let (_, value) = call_pending(trusted_header(), pending).await;
@@ -2202,6 +2207,7 @@ mod tests {
             labels: vec!["Allow".into(), "Deny".into()],
             delegate_key: "dkey-added-001".into(),
             caller: webapp_caller("cid-added-001"),
+        presentation: None,
         };
         wait_subscribers_then_send(initial_subs + 1, PromptEvent::Added(snapshot)).await;
 
@@ -2387,6 +2393,7 @@ mod tests {
             labels: vec!["OK".into()],
             delegate_key: "dkey-order-live".into(),
             caller: webapp_caller("cid-order-live"),
+        presentation: None,
         };
         wait_subscribers_then_send(initial_subs + 1, PromptEvent::Added(snapshot)).await;
 

@@ -1693,7 +1693,7 @@ pub fn build_hosting_card(snap: &Option<network_status::NetworkStatusSnapshot>) 
 
     format!(
         r##"<div class="card">
-            <div class="card-header"><h2>Demand-driven eviction</h2></div>
+<div class="card-header"><h2>Demand-driven eviction</h2></div>
             <p class="empty" style="margin: 0.2rem 0.9rem 0.4rem; font-size: 0.82rem; color: var(--text-muted, #888);">Retention is demand-driven. When over budget the node sheds contracts with the fewest subscribers first — a local client subscription outranks a downstream one, and among contracts with neither, the one with the lowest eviction-recency goes first. A sweep can be triggered by any of several independent pressures: contract state bytes, disk usage, the resident-overhead ceiling that scales with hosted-contract count (#5325), or a single zero-demand contract taking a sustained share of the node's update work (#4861).</p>
             {binding}
             <div class="g-verdict-row">
@@ -1705,11 +1705,22 @@ pub fn build_hosting_card(snap: &Option<network_status::NetworkStatusSnapshot>) 
                     <div class="g-norm"><div class="g-norm-label">Evicted w/ demand</div><div class="g-norm-value">{recently_read}</div></div>
                 </div>
             </div>
-            <div class="g-verdict-row">
-                <div class="g-norms">
-                    <div class="g-norm" title="{disk_breakdown_title}"><div class="g-norm-label">Disk used</div><div class="g-norm-value">{disk_used}</div></div>
-                    <div class="g-norm"><div class="g-norm-label">Disk budget</div><div class="g-norm-value">{disk_budget}</div></div>
-                    <div class="g-norm"><div class="g-norm-label">Disk headroom</div><div class="g-norm-value">{disk_headroom}</div></div>
+            <div class="metrics-row">
+                <div class="metric-tile">
+                    <span class="metric-value">{budget}</span>
+                    <span class="metric-label">RAM budget</span>
+                </div>
+                <div class="metric-tile" title="{disk_breakdown_title}">
+                    <span class="metric-value">{disk_used}</span>
+                    <span class="metric-label">Disk used</span>
+                </div>
+                <div class="metric-tile">
+                    <span class="metric-value">{disk_budget}</span>
+                    <span class="metric-label">Disk budget</span>
+                </div>
+                <div class="metric-tile">
+                    <span class="metric-value">{disk_headroom}</span>
+                    <span class="metric-label">Disk headroom</span>
                 </div>
             </div>
             <div class="g-verdict-row">
@@ -1913,6 +1924,133 @@ pub fn build_contracts_card(snap: &Option<network_status::NetworkStatusSnapshot>
             </div>
         </div>"#,
         filter_controls = table_filter_controls("contracts", "contracts"),
+        rows = rows,
+    )
+}
+
+/// Local contract pin set — operator view on the node homepage.
+pub fn build_protected_contracts_card() -> String {
+    let st = crate::local_protect::status();
+    let policy_pct = (st.protect_pct * 100.0).round() as i64;
+    let used_pct = if st.protect_budget_bytes > 0 {
+        (st.protect_used_bytes as f64 / st.protect_budget_bytes as f64 * 100.0).min(100.0)
+    } else {
+        0.0
+    };
+    let policy_note = format!(
+        "Cap is {policy_pct}% of effective hosting floor (min of RAM hosting budget and disk budget){abs}.",
+        abs = st
+            .protect_budget_absolute
+            .map(|b| format!(", absolute max {}", format_bytes(b)))
+            .unwrap_or_default()
+    );
+
+    let mut metrics = format!(
+        r#"<div class="metrics-row">
+            <div class="metric-tile">
+                <span class="metric-value">{count}</span>
+                <span class="metric-label">Pinned</span>
+            </div>
+            <div class="metric-tile">
+                <span class="metric-value">{used}</span>
+                <span class="metric-label">Used ({pct:.0}%)</span>
+            </div>
+            <div class="metric-tile">
+                <span class="metric-value">{budget}</span>
+                <span class="metric-label">Pin budget</span>
+            </div>
+            <div class="metric-tile">
+                <span class="metric-value">{policy}%</span>
+                <span class="metric-label">Policy share</span>
+            </div>"#,
+        count = st.protected_count,
+        used = format_bytes(st.protect_used_bytes),
+        pct = used_pct,
+        budget = format_bytes(st.protect_budget_bytes),
+        policy = policy_pct,
+    );
+    if st.budget_refusals > 0 {
+        metrics.push_str(&format!(
+            r#"
+            <div class="metric-tile">
+                <span class="metric-value">{n}</span>
+                <span class="metric-label">Budget refusals</span>
+            </div>"#,
+            n = st.budget_refusals
+        ));
+    }
+    metrics.push_str("</div>");
+
+    if st.protected_count == 0 && st.app_grants.is_empty() && st.scopes.is_empty() {
+        return format!(
+            r#"<div class="card" id="protected-contracts-card">
+                <h2>Pinned Contracts</h2>
+                {metrics}
+                <p class="empty">No contracts pinned on this node</p>
+                <p class="note">{note} Apps like GitAtlas can request Pin scopes via the Freenet shell. Revoking an app clears its scopes here.</p>
+            </div>"#,
+            metrics = metrics,
+            note = html_escape(&policy_note),
+        );
+    }
+
+    fn short_key(key: &str, head: usize) -> String {
+        if key.len() > head + 4 {
+            format!("{}…{}", &key[..head], &key[key.len().saturating_sub(4)..])
+        } else {
+            key.to_string()
+        }
+    }
+
+    let mut rows = String::new();
+    for entry in &st.protected {
+        let app_cell = match entry.by_app.as_deref() {
+            Some(app) if !app.is_empty() => {
+                let short = short_key(app, 10);
+                format!(
+                    r#"<td title="{full}" data-sort="{full}"><code>{short}</code><button type="button" class="copy-key" data-copy="{full}" title="Copy app contract" aria-label="Copy app contract">⧉</button></td>"#,
+                    full = html_escape(app),
+                    short = html_escape(&short),
+                )
+            }
+            _ => r#"<td data-sort=""><span class="muted">operator</span></td>"#.to_string(),
+        };
+        let contract_short = short_key(&entry.key, 6);
+        rows.push_str(&format!(
+            r#"<tr>
+                {app}
+                <td title="{full}" data-sort="{full}">
+                    <code>{short}</code>
+                    <button type="button" class="copy-key" data-copy="{full}" title="Copy contract key" aria-label="Copy contract key">⧉</button>
+                </td>
+                <td>
+                    <button type="button" class="import-btn protect-unprotect-btn" data-protect-key="{full}">Unpin</button>
+                </td>
+            </tr>"#,
+            app = app_cell,
+            full = html_escape(&entry.key),
+            short = html_escape(&contract_short),
+        ));
+    }
+
+    format!(
+        r#"<div class="card" id="protected-contracts-card">
+            <h2>Pinned Contracts</h2>
+            {metrics}
+            <p class="note">{note}</p>
+            <div class="table-wrap">
+                <table class="sortable" data-table-id="protected">
+                    <thead><tr><th data-sort-type="text">App</th><th data-sort-type="text">Contract</th><th data-sort-type="text">Action</th></tr></thead>
+                    <tbody>{rows}</tbody>
+                </table>
+            </div>
+            <p style="margin-top:12px">
+                <button type="button" class="import-btn protect-clear-all-btn" id="protect-clear-all-btn">Clear all pins</button>
+            </p>
+            <p class="note">Clear all revokes every website Pin grant on this node and unpins their ledgers. Vault apps may still remember intent for Restore.</p>
+        </div>"#,
+        metrics = metrics,
+        note = html_escape(&policy_note),
         rows = rows,
     )
 }

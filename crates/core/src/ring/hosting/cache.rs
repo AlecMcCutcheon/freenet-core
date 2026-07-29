@@ -1722,7 +1722,14 @@ impl<T: TimeSource> HostingCache<T> {
                     // "served but not retained" so a zero-subscriber op doesn't have
                     // to be protected here; until then this is left as-is (comment
                     // only, no behavior change) — see #4735.
-                    MemoryPressure::AtCapacity => protected != Some(key),
+                    //
+                    // Local operator/app Protect (see `crate::local_protect`): also
+                    // skip durable protected keys under AtCapacity. Overflow may
+                    // still pierce them (last-resort OOM path).
+                    MemoryPressure::AtCapacity => {
+                        protected != Some(key)
+                            && !crate::local_protect::is_protected_key(key)
+                    }
                     MemoryPressure::Overflow => true,
                 };
                 if !eligible {
@@ -2736,6 +2743,10 @@ impl<T: TimeSource> HostingCache<T> {
                     // falls through here, but `cost_eviction_candidate` then
                     // rejects it (its `attributed_rate > 0.0` is false for NaN).
                     if rate <= share_cutoff {
+                        return None;
+                    }
+                    // Durable local Protect: never shed under cost pressure.
+                    if crate::local_protect::is_protected_key(key) {
                         return None;
                     }
                     let (local, downstream) = subscriber_counts(key);

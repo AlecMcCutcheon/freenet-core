@@ -12,13 +12,22 @@ use super::*;
 /// Currently identical in behavior to V1; exists as a routing seam for
 /// future V2-specific protocol changes.
 pub(super) fn routes(config: Config) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/v2", get(home))
         // No-trailing-slash redirect — see v1.rs for the rationale.
         .route("/v2/contract/web/{key}", get(web_root_redirect_v2))
         .route("/v2/contract/web/{key}/", get(web_home_v2))
-        .route("/v2/contract/web/{key}/{*path}", get(web_subpages_v2))
-        .with_state(config)
+        .route("/v2/contract/web/{key}/{*path}", get(web_subpages_v2));
+
+    #[cfg(feature = "git-raw")]
+    {
+        router = router.route(
+            "/v2/git/r/{prefix}/{label}/raw",
+            get(crate::server::git_raw::git_raw_handler),
+        );
+    }
+
+    router.with_state(config)
 }
 
 async fn web_home_v2(

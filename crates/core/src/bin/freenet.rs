@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 mod commands;
 use commands::{
+    local_protect_cmd::{LocalProtectCli, exec as exec_local_protect},
     secrets_cmd::SecretsCliConfig, service::ServiceCommand, uninstall::UninstallCommand,
     update::UpdateCommand,
 };
@@ -67,6 +68,12 @@ enum Command {
     /// derived via HKDF. Subcommands report status, rotate, or migrate
     /// the KEK between backends (OS keyring / systemd credential / file).
     Secrets(SecretsCliConfig),
+    /// Local contract protect (node-only retention; not on the wire).
+    ///
+    /// Mutating commands require the admin token from the node data dir
+    /// (or FREENET_LOCAL_PROTECT_TOKEN). Use `grant-app` so a website can
+    /// Protect without exposing the admin token to the sandbox.
+    LocalProtect(LocalProtectCli),
 }
 
 /// Build metadata embedded at compile time
@@ -1226,6 +1233,12 @@ fn freenet_main() -> anyhow::Result<()> {
                 .enable_all()
                 .build()?;
             rt.block_on(commands::secrets_cmd::run(cfg))
+        }
+        Some(Command::LocalProtect(cfg)) => {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(exec_local_protect(cfg))
         }
         Some(Command::Network { mut config }) => {
             config.mode = Some(OperationMode::Network);

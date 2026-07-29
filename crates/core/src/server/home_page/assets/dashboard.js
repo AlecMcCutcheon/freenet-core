@@ -1102,13 +1102,92 @@ document.addEventListener('DOMContentLoaded', function () {
       openImportModal();
       return;
     }
-    /* Same reason as the import button: the filter controls live inside
+/* Same reason as the import button: the filter controls live inside
        <main> and are destroyed by every auto-refresh, so they are handled
        by delegation rather than re-bound. */
     var tfToggle = ev.target.closest && ev.target.closest('.tf-toggle');
     if (tfToggle) {
       ev.preventDefault();
       handleFilterToggle(tfToggle);
+      return;
+    }
+    var unprotectBtn =
+      ev.target.closest && ev.target.closest('.protect-unprotect-btn');
+    if (unprotectBtn) {
+      ev.preventDefault();
+      var key = unprotectBtn.getAttribute('data-protect-key');
+      if (!key) return;
+      unprotectBtn.disabled = true;
+      fetch('/v1/local-protect/dashboard/unprotect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ key: key }),
+      })
+        .then(function (r) {
+          return r.json().then(function (j) {
+            return { ok: r.ok, j: j };
+          });
+        })
+        .then(function (res) {
+          if (!res.ok) {
+            showToast(
+              (res.j && res.j.error) || 'Unpin failed',
+              { error: true },
+            );
+            unprotectBtn.disabled = false;
+            return;
+          }
+          showToast('Unpinned');
+          /* Next auto-refresh will redraw the card; nudge sooner. */
+          setTimeout(function () {
+            location.reload();
+          }, 400);
+        })
+        .catch(function () {
+          showToast('Unpin failed', { error: true });
+          unprotectBtn.disabled = false;
+        });
+      return;
+    }
+    var clearAll =
+      ev.target.closest && ev.target.closest('.protect-clear-all-btn');
+    if (clearAll) {
+      ev.preventDefault();
+      if (
+        !window.confirm(
+          'Clear all pins on this node? This revokes every website Pin grant and unpins pinned contracts.',
+        )
+      ) {
+        return;
+      }
+      clearAll.disabled = true;
+      fetch('/v1/local-protect/dashboard/clear-all', {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+      })
+        .then(function (r) {
+          return r.json().then(function (j) {
+            return { ok: r.ok, j: j };
+          });
+        })
+        .then(function (res) {
+          if (!res.ok) {
+            showToast(
+              (res.j && res.j.error) || 'Clear all failed',
+              { error: true },
+            );
+            clearAll.disabled = false;
+            return;
+          }
+          showToast('Pins cleared');
+          setTimeout(function () {
+            location.reload();
+          }, 400);
+        })
+        .catch(function () {
+          showToast('Clear all failed', { error: true });
+          clearAll.disabled = false;
+        });
       return;
     }
     var copy = ev.target.closest && ev.target.closest('.copy-key');

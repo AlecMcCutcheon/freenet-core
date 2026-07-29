@@ -736,14 +736,21 @@ code {
   display: flex;
   gap: 0.5rem;
   margin: 0.75rem 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 .metric-tile {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 6px;
   padding: 0.5rem;
   text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
 }
 .metric-value {
   display: block;
@@ -751,6 +758,9 @@ code {
   font-weight: 700;
   font-family: var(--font-mono);
   color: var(--accent-light);
+  line-height: 1.2;
+  text-align: center;
+  width: 100%;
 }
 [data-theme='light'] .metric-value {
   color: var(--accent-primary);
@@ -762,6 +772,8 @@ code {
   text-transform: uppercase;
   font-family: var(--font-mono);
   margin-top: 0.2rem;
+  text-align: center;
+  width: 100%;
 }
 /* ── Transfer stats ── */
 .transfer-stat {

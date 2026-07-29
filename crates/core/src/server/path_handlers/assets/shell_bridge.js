@@ -71,6 +71,26 @@ function freenetBridge(authToken, userToken, hostedMode) {
   // below also refuses every connection while in this state, as a second
   // independent barrier.
   var hostedNoToken = hostedMode === true && !userToken;
+  // Function-scoped so the message listener can soft-sync history / navigate.
+  // (Strict-mode `function` decls inside `else` are invisible outside the block.)
+  var CONTRACT_PREFIX_RE = /^(\/v[12]\/contract\/web\/[^/]+\/)/;
+  var contractPrefix = null;
+  function sameContractPath(pathname) {
+    if (!contractPrefix) return false;
+    var m = String(pathname || '').match(/^(\/v[12]\/contract\/web\/[^/]+)/);
+    if (!m) return false;
+    return m[1] + '/' === contractPrefix;
+  }
+  function normalizeContractPathname(pathname) {
+    var m = String(pathname || '').match(
+      /^(\/v[12]\/contract\/web\/[^/]+)(.*)$/,
+    );
+    if (!m) return pathname;
+    var rest = m[2] || '';
+    // Contract root → always trailing slash (Discover address).
+    if (!rest || rest === '/') return m[1] + '/';
+    return m[1] + rest;
+  }
   if (hostedNoToken) {
     // The token is missing for one of three reasons; tailor the guidance so
     // the user can actually recover instead of hitting a dead end (#4645).
@@ -235,9 +255,21 @@ function freenetBridge(authToken, userToken, hostedMode) {
     // Cross-contract navigation updates this when it accepts a new path
     // so it always reflects the currently loaded contract (see navigate
     // handler below).
-    var CONTRACT_PREFIX_RE = /^(\/v[12]\/contract\/web\/[^/]+\/)/;
+    //
+    // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+    // These were declared inside this `else` block. Under 'use strict',
+    // `function sameContractPath` / `normalizeContractPathname` are
+    // block-scoped, so the message listener below threw ReferenceError
+    // on every soft history sync (swallowed by catch) — GitAtlas→Discover
+    // updated SPA content but the address bar never changed.
+    // var CONTRACT_PREFIX_RE = /^(\/v[12]\/contract\/web\/[^/]+\/)/;
+    // var contractPrefixMatch = iframeDataSrc.match(CONTRACT_PREFIX_RE);
+    // var contractPrefix = contractPrefixMatch ? contractPrefixMatch[1] : null;
+    // function sameContractPath(pathname) { ... }
+    // function normalizeContractPathname(pathname) { ... }
+    // NEW CODE - TESTING: declare at function scope (below hostedNoToken setup)
     var contractPrefixMatch = iframeDataSrc.match(CONTRACT_PREFIX_RE);
-    var contractPrefix = contractPrefixMatch ? contractPrefixMatch[1] : null;
+    contractPrefix = contractPrefixMatch ? contractPrefixMatch[1] : null;
     var iframeSrc = iframeDataSrc;
     if (location.hash) {
       iframeSrc += location.hash.slice(0, 8192);
@@ -908,6 +940,86 @@ function freenetBridge(authToken, userToken, hostedMode) {
         }
         var link = document.querySelector('link[rel="icon"]');
         if (link) link.href = msg.href;
+      } else if (
+        msg.type === 'history' &&
+        ((typeof msg.path === 'string' && msg.path.length <= 2048) ||
+          (typeof msg.href === 'string' && msg.href.length <= 4096))
+      ) {
+        // SPA soft sync (React Router / client-side nav): update the outer
+        // address bar + history WITHOUT assigning iframe.src. Same-contract
+        // only. Back/forward still restores via popstate → iframe.src.
+        // Prefer msg.path (contract-relative) — absolute href from the opaque
+        // sandbox is easy to get wrong (origin / missing contract prefix).
+        try {
+          var softPath = null;
+          var softSearch = '';
+          var softHash = '';
+          if (typeof msg.path === 'string' && contractPrefix) {
+            var relPath = msg.path;
+            if (relPath.charAt(0) !== '/') relPath = '/' + relPath;
+            // Only allow relative hops under this contract (no .. / abs URLs).
+            if (
+              relPath.indexOf('://') !== -1 ||
+              relPath.indexOf('..') !== -1
+            ) {
+              return;
+            }
+            softPath = normalizeContractPathname(
+              contractPrefix.replace(/\/$/, '') +
+                (relPath === '/' ? '/' : relPath),
+            );
+            softSearch =
+              typeof msg.search === 'string' ? msg.search.slice(0, 2048) : '';
+            softHash =
+              typeof msg.hash === 'string' ? msg.hash.slice(0, 8192) : '';
+            if (softHash && softHash.charAt(0) !== '#') softHash = '';
+            if (softSearch && softSearch.charAt(0) !== '?') softSearch = '';
+          } else if (typeof msg.href === 'string') {
+            // Fallback: resolve against iframe.src (same base as navigate).
+            var softResolved = new URL(
+              msg.href,
+              iframe && iframe.src ? iframe.src : location.href,
+            );
+            if (softResolved.origin !== location.origin) return;
+            if (!sameContractPath(softResolved.pathname)) return;
+            softPath = normalizeContractPathname(softResolved.pathname);
+            softSearch = softResolved.search;
+            softHash = softResolved.hash
+              ? softResolved.hash.slice(0, 8192)
+              : '';
+          }
+          if (!softPath || !sameContractPath(softPath)) return;
+          // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+          // var softDisplay = softPath + softSearch + softHash;
+          // Soft sync forwarded the iframe's ?__sandbox=1 into the address bar.
+          // NEW CODE - TESTING: outer URL stays clean (same as navigate handler);
+          // __sandbox=1 only on iframePath for popstate restore (#3839).
+          var softParams = new URLSearchParams(
+            softSearch.charAt(0) === '?' ? softSearch.slice(1) : softSearch,
+          );
+          var displayParams = new URLSearchParams();
+          softParams.forEach(function (value, key) {
+            if (key.indexOf('__sandbox') === 0 || key.indexOf('authToken') === 0) {
+              return;
+            }
+            displayParams.append(key, value);
+          });
+          var displayQs = displayParams.toString();
+          var softDisplay =
+            softPath + (displayQs ? '?' + displayQs : '') + softHash;
+          softParams.set('__sandbox', '1');
+          var softQs = softParams.toString();
+          var softIframe = softPath + (softQs ? '?' + softQs : '') + softHash;
+          var softState = {
+            __freenet_nav__: true,
+            iframePath: softIframe,
+          };
+          if (msg.replace === true) {
+            history.replaceState(softState, '', softDisplay);
+          } else {
+            history.pushState(softState, '', softDisplay);
+          }
+        } catch (e) {}
       } else if (msg.type === 'hash' && typeof msg.hash === 'string') {
         // Only allow # fragments — reject anything that could modify path/query.
         // Note: replaceState (not pushState) is intentional — avoids polluting
@@ -1138,7 +1250,7 @@ function freenetBridge(authToken, userToken, hostedMode) {
           // gateway internals (/v1/node/..., /v1/delegate/...) or to
           // non-contract paths in general. The contract-key segment is
           // validated server-side in the freshly-loaded shell path via
-          // ContractInstanceId::from_bytes, so we only need a loose
+          // ContractInstanceId::from_base58, so we only need a loose
           // shape check here — a bogus key still produces a 4xx from the
           // gateway, not a silent bypass.
           var newPrefixMatch = cleanPath.match(CONTRACT_PREFIX_RE);
@@ -1229,21 +1341,12 @@ function freenetBridge(authToken, userToken, hostedMode) {
         // is what blocks `javascript:` / `data:` / `file:` etc.
         //
         // Both http and https are accepted because user-pasted markdown
-        // links commonly target self-hosted services with no TLS
-        // configured. freenet/river#231 was exactly that: the network
-        // telemetry dashboard was plain HTTP at the time (it has since
-        // moved to HTTPS), and an https-only filter silently swallowed
-        // every click on it. Auth tokens never travel through this path
+        // links commonly target plain-HTTP self-hosted services (e.g.
+        // nova.locut.us:3133, the Freenet network telemetry dashboard,
+        // no TLS configured). Auth tokens never travel through this path
         // — the only operation is `window.open(url, '_blank',
         // 'noopener,noreferrer')` — so HTTP doesn't expose credentials.
         // See freenet/river#231.
-        //
-        // Do NOT name the dashboard's host here: this file is inlined
-        // verbatim into the shell page, and
-        // `shell_page_contains_iframe_and_bridge` greps the rendered page
-        // for the project's public domain and fails on ANY occurrence,
-        // comments included (external-origin / CORS guard). The live URL
-        // lives in scripts/check-endpoints.sh.
         //
         // Private networks (RFC1918 192.168/16, 10/8, 172.16-31/12 and
         // RFC4193 fc00::/7, link-local fe80::/10) are deliberately NOT
@@ -1547,7 +1650,37 @@ function freenetBridge(authToken, userToken, hostedMode) {
     '#__freenet_perm_overlay .fn-tech dd{margin:2px 0 0 0;font-family:ui-monospace,' +
     'SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;user-select:all;}' +
     '#__freenet_perm_overlay .fn-timer{margin-top:14px;font-size:12px;' +
-    'color:var(--muted);text-align:center;}';
+    'color:var(--muted);text-align:center;}' +
+    /* OAuth-style protect chrome (Layer A / Layer B) */
+    '#__freenet_perm_overlay .fn-oauth-logos{display:flex;align-items:center;' +
+    'justify-content:center;gap:14px;margin-bottom:16px;}' +
+    '#__freenet_perm_overlay .fn-oauth-logo{width:48px;height:48px;border-radius:50%;' +
+    'object-fit:cover;background:var(--bg);border:1px solid var(--border);}' +
+    '#__freenet_perm_overlay .fn-oauth-logo.placeholder{display:flex;align-items:center;' +
+    'justify-content:center;font-size:20px;color:var(--muted);}' +
+    '#__freenet_perm_overlay .fn-oauth-connector{display:flex;align-items:center;gap:6px;' +
+    'color:var(--muted);}' +
+    '#__freenet_perm_overlay .fn-oauth-connector .dot{width:8px;height:8px;border-radius:50%;' +
+    'background:#22c55e;}' +
+    '#__freenet_perm_overlay .fn-oauth-connector .line{width:28px;border-top:2px dashed var(--border);}' +
+    '#__freenet_perm_overlay .fn-oauth-title{font-size:20px;font-weight:650;text-align:center;' +
+    'margin:0 0 8px 0;color:var(--fg);}' +
+    '#__freenet_perm_overlay .fn-oauth-sub{font-size:13px;color:var(--muted);text-align:center;' +
+    'margin:0 0 18px 0;}' +
+    '#__freenet_perm_overlay .fn-oauth-app-row{display:flex;align-items:flex-start;gap:10px;' +
+    'padding:12px;border:1px solid var(--border);border-radius:10px;margin-bottom:14px;' +
+    'background:var(--bg);}' +
+    '#__freenet_perm_overlay .fn-oauth-scopes{border:1px solid var(--border);border-radius:10px;' +
+    'margin-bottom:16px;overflow:hidden;}' +
+    '#__freenet_perm_overlay .fn-oauth-scope{padding:12px 14px;border-top:1px solid var(--border);}' +
+    '#__freenet_perm_overlay .fn-oauth-scope:first-child{border-top:none;}' +
+    '#__freenet_perm_overlay .fn-oauth-scope-label{font-weight:600;font-size:14px;}' +
+    '#__freenet_perm_overlay .fn-oauth-scope-access{color:var(--muted);font-weight:500;font-size:13px;}' +
+    '#__freenet_perm_overlay .fn-oauth-scope-detail{font-size:12px;color:var(--muted);margin-top:4px;}' +
+    '#__freenet_perm_overlay .fn-oauth-footer{margin-top:12px;padding:10px 12px;border-radius:8px;' +
+    'background:var(--bg);font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:10px;}' +
+    '#__freenet_perm_overlay .fn-oauth-hint{font-size:12px;color:var(--muted);text-align:center;' +
+    'margin-top:10px;}';
   // Auto-deny duration in seconds, mirroring the standalone /permission/{nonce}
   // fallback page. Tracked client-side only; the server enforces the real
   // timeout and will clear the nonce regardless.
@@ -1620,7 +1753,191 @@ function freenetBridge(authToken, userToken, hostedMode) {
     }
     return { display: 'Unknown caller', full: '' };
   }
+  function logoEl(src, fallbackText) {
+    if (src && typeof src === 'string') {
+      var trimmed = src.trim();
+      // data:image/… (png/jpeg/svg+xml;base64 or charset=utf-8,…)
+      if (trimmed.indexOf('data:image/') === 0) {
+        var img = document.createElement('img');
+        img.className = 'fn-oauth-logo';
+        img.alt = '';
+        img.src = trimmed;
+        return img;
+      }
+    }
+    var ph = document.createElement('div');
+    ph.className = 'fn-oauth-logo placeholder';
+    setText(ph, fallbackText || '?');
+    return ph;
+  }
+
+  function createProtectOauthCard(p) {
+    var card = document.createElement('div');
+    card.className = 'fn-card fn-oauth';
+    card.setAttribute('data-nonce', p.nonce);
+    var pres = p.presentation && typeof p.presentation === 'object' ? p.presentation : {};
+
+    if (pres.custom_css && typeof pres.custom_css === 'string') {
+      var style = document.createElement('style');
+      style.setAttribute('data-fn-oauth-css', p.nonce);
+      // Server already sanitized; still never set as HTML — textContent only.
+      style.textContent =
+        '#__freenet_perm_overlay .fn-card[data-nonce="' +
+        String(p.nonce).replace(/"/g, '') +
+        '"]{' +
+        // Scope custom rules under this card by wrapping is not possible for
+        // free-form CSS; inject as-is under overlay id (server strips url/@import).
+        '}\n' +
+        pres.custom_css;
+      document.head.appendChild(style);
+      card._fnCustomCss = style;
+    }
+
+    var logos = document.createElement('div');
+    logos.className = 'fn-oauth-logos';
+    logos.appendChild(logoEl(pres.app_logo_b64, 'A'));
+    var connector = document.createElement('div');
+    connector.className = 'fn-oauth-connector';
+    var line1 = document.createElement('span');
+    line1.className = 'line';
+    var dot = document.createElement('span');
+    dot.className = 'dot';
+    var line2 = document.createElement('span');
+    line2.className = 'line';
+    connector.appendChild(line1);
+    connector.appendChild(dot);
+    connector.appendChild(line2);
+    logos.appendChild(connector);
+    logos.appendChild(logoEl(pres.user_avatar_b64, 'U'));
+    card.appendChild(logos);
+
+    var title = document.createElement('h1');
+    title.className = 'fn-oauth-title';
+    setText(
+      title,
+      pres.title ||
+        (p.delegate_key === 'local_protect_scope'
+          ? 'Authorize pin scope'
+          : 'Authorize pinning'),
+    );
+    card.appendChild(title);
+
+    if (pres.subtitle) {
+      var sub = document.createElement('p');
+      sub.className = 'fn-oauth-sub';
+      setText(sub, pres.subtitle);
+      card.appendChild(sub);
+    }
+
+    var appRow = document.createElement('div');
+    appRow.className = 'fn-oauth-app-row';
+    appRow.appendChild(logoEl(pres.app_logo_b64, 'A'));
+    var appText = document.createElement('div');
+    var appName = document.createElement('div');
+    setText(appName, (pres.app_name || 'Freenet website') + ' wants pin access');
+    appName.style.fontWeight = '600';
+    appText.appendChild(appName);
+    if (pres.contract_id) {
+      var cid = document.createElement('div');
+      cid.className = 'hash';
+      cid.style.fontSize = '11px';
+      cid.style.marginTop = '4px';
+      cid.style.wordBreak = 'break-all';
+      setText(cid, 'Contract: ' + pres.contract_id);
+      appText.appendChild(cid);
+    }
+    appRow.appendChild(appText);
+    card.appendChild(appRow);
+
+    var scopes = Array.isArray(pres.scopes) ? pres.scopes : [];
+    if (scopes.length > 0) {
+      var scopeBox = document.createElement('div');
+      scopeBox.className = 'fn-oauth-scopes';
+      scopes.forEach(function (s) {
+        var row = document.createElement('div');
+        row.className = 'fn-oauth-scope';
+        var lab = document.createElement('div');
+        var strong = document.createElement('span');
+        strong.className = 'fn-oauth-scope-label';
+        setText(strong, s.label || s.id || 'Scope');
+        lab.appendChild(strong);
+        if (s.access) {
+          var acc = document.createElement('span');
+          acc.className = 'fn-oauth-scope-access';
+          setText(acc, ' (' + s.access + ')');
+          lab.appendChild(acc);
+        }
+        row.appendChild(lab);
+        if (s.detail) {
+          var det = document.createElement('div');
+          det.className = 'fn-oauth-scope-detail';
+          setText(det, s.detail);
+          row.appendChild(det);
+        }
+        scopeBox.appendChild(row);
+      });
+      card.appendChild(scopeBox);
+    } else {
+      var msg = document.createElement('p');
+      msg.className = 'fn-msg';
+      setText(msg, p.message || 'This website is requesting pin permission.');
+      card.appendChild(msg);
+    }
+
+    var buttons = document.createElement('div');
+    buttons.className = 'fn-btns';
+    var labels =
+      Array.isArray(p.labels) && p.labels.length > 0
+        ? p.labels
+        : ['Authorize', 'Cancel'];
+    labels.forEach(function (label, idx) {
+      var b = document.createElement('button');
+      b.className = 'fn-btn' + (idx === 0 ? ' primary' : '');
+      setText(b, label);
+      b.addEventListener('click', function () {
+        if (card._fnCustomCss && card._fnCustomCss.parentNode) {
+          card._fnCustomCss.parentNode.removeChild(card._fnCustomCss);
+        }
+        respondToPrompt(p.nonce, idx, card);
+      });
+      buttons.appendChild(b);
+    });
+    card.appendChild(buttons);
+
+    if (pres.redirect_hint) {
+      var hint = document.createElement('div');
+      hint.className = 'fn-oauth-hint';
+      setText(hint, pres.redirect_hint);
+      card.appendChild(hint);
+    }
+
+    var footer = document.createElement('div');
+    footer.className = 'fn-oauth-footer';
+    var f1 = document.createElement('span');
+    setText(f1, 'Not owned or operated by Freenet core');
+    footer.appendChild(f1);
+    if (pres.contract_id) {
+      var f2 = document.createElement('span');
+      setText(f2, 'App: ' + truncateHash(pres.contract_id));
+      footer.appendChild(f2);
+    }
+    card.appendChild(footer);
+
+    var timer = document.createElement('div');
+    timer.className = 'fn-timer';
+    setText(timer, 'Auto-cancels in ' + OVERLAY_AUTO_DENY_SECONDS + 's');
+    card.appendChild(timer);
+
+    return card;
+  }
+
   function createCard(p) {
+    var isProtect =
+      p.delegate_key === 'local_protect' ||
+      p.delegate_key === 'local_protect_scope';
+    if (isProtect) {
+      return createProtectOauthCard(p);
+    }
     var card = document.createElement('div');
     card.className = 'fn-card';
     card.setAttribute('data-nonce', p.nonce);
@@ -1637,11 +1954,9 @@ function freenetBridge(authToken, userToken, hostedMode) {
     header.appendChild(title);
     card.appendChild(header);
 
-    // "Delegate says:" authorship label is non-negotiable: a malicious
-    // delegate would otherwise be able to write text like "Freenet verified
-    // this request" with no way for the user to tell who authored it. The
-    // text below the label is delegate-controlled; the label tells the user
-    // that. See the trust-model rationale in permission_prompts.rs.
+    // "Delegate says:" authorship label is non-negotiable for delegate prompts:
+    // a malicious delegate would otherwise be able to write text like "Freenet
+    // verified this request" with no way for the user to tell who authored it.
     var msgLabel = document.createElement('div');
     msgLabel.className = 'fn-msg-label';
     msgLabel.textContent = 'Delegate says:';

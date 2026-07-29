@@ -716,6 +716,7 @@ impl HostingManager {
         // O(1) under the cache write lock; the expensive du-walk already ran
         // OUTSIDE any lock before this call.
         self.hosting_cache.write().set_budget_bytes(effective);
+        crate::local_protect::set_effective_hosting_budget(effective);
         Some(effective)
     }
 

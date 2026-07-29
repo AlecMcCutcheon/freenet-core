@@ -21,7 +21,8 @@ pub(super) use std::fmt::Write;
 use assets::{CSS, JS};
 use cards::{
     build_ban_list_card, build_contracts_card, build_governance_card, build_hosting_card,
-    build_ops_card, build_peers_card, build_status_card, build_transfer_card,
+    build_ops_card, build_peers_card, build_protected_contracts_card, build_status_card,
+    build_transfer_card,
 };
 use contract_detail::contract_detail_html;
 use favicon::{build_dashboard_title, build_favicon_data_uri};
@@ -129,6 +130,7 @@ fn homepage_html() -> String {
     let governance_card = build_governance_card(&snap);
     let ban_list_card = build_ban_list_card(&snap);
     let contracts_card = build_contracts_card(&snap);
+    let protected_card = build_protected_contracts_card();
     let ops_card = build_ops_card(&snap);
     let transfer_card = build_transfer_card(&snap);
 
@@ -188,6 +190,7 @@ fn homepage_html() -> String {
         governance_card = governance_card,
         ban_list_card = ban_list_card,
         contracts_card = contracts_card,
+        protected_card = protected_card,
         ops_card = ops_card,
     )
 }
@@ -2555,8 +2558,20 @@ mod tests {
             "card title — got:\n{html}"
         );
         assert!(
-            html.contains("64.0 MB / 256.0 MB"),
-            "RAM used/budget tile — got:\n{html}"
+            html.contains("64.0 MB"),
+            "RAM used tile — got:\n{html}"
+        );
+        assert!(
+            html.contains("256.0 MB"),
+            "RAM budget tile — got:\n{html}"
+        );
+        assert!(
+            html.contains("metric-label\">RAM used"),
+            "RAM used label — got:\n{html}"
+        );
+        assert!(
+            html.contains("metric-label\">RAM budget"),
+            "RAM budget label — got:\n{html}"
         );
         // Non-zero recently-read evictions are the miscalibration alarm: colored.
         assert!(

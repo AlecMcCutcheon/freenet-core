@@ -641,6 +641,13 @@ impl Ring {
         } else {
             Some(config.config.data_dir())
         };
+        // Local contract protect registry (node-only; advertised via /v1/features).
+        crate::local_protect::init_with_budget(
+            config.config.data_dir(),
+            config.config.protect_pct,
+            config.config.protect_budget,
+            config.config.max_hosting_storage,
+        );
         let time_source: Arc<dyn crate::util::time_source::TimeSource + Send + Sync> =
             Arc::new(InstantTimeSrc::new());
         // Production always passes `None`, which resolves to
@@ -744,6 +751,22 @@ impl Ring {
             }));
         }
 
+        // Protect budget metering: size keys via hosting cache; keep effective
+        // floor in sync (also refreshed on each disk recompute below).
+        {
+            let ring_for_size = ring.clone();
+            crate::local_protect::install_size_lookup(std::sync::Arc::new(move |key_str: &str| {
+                use freenet_stdlib::prelude::{CodeHash, ContractInstanceId, ContractKey};
+                let Ok(id) = ContractInstanceId::from_base58(key_str) else {
+                    return 0;
+                };
+                let key = ContractKey::from_id_and_code(id, CodeHash::new([0u8; 32]));
+                ring_for_size.hosting_contract_size(&key)
+            }));
+            crate::local_protect::set_effective_hosting_budget(
+                ring.hosting_manager.hosting_cache_stats().budget_bytes,
+            );
+        }
         let current_span = tracing::Span::current();
         let span = if current_span.is_none() {
             tracing::info_span!("connection_maintenance")

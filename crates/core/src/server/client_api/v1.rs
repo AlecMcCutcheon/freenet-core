@@ -9,7 +9,7 @@ use super::*;
 
 /// Registers V1-specific HTTP client API routes.
 pub(super) fn routes(config: Config) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/v1", get(home))
         // Lightweight runtime-version probe. The homepage JS fetches this at
         // page load and compares the live answer against the version baked into
@@ -25,8 +25,17 @@ pub(super) fn routes(config: Config) -> Router {
         // (freenet/freenet-core#4019)
         .route("/v1/contract/web/{key}", get(web_root_redirect_v1))
         .route("/v1/contract/web/{key}/", get(web_home_v1))
-        .route("/v1/contract/web/{key}/{*path}", get(web_subpages_v1))
-        .with_state(config)
+        .route("/v1/contract/web/{key}/{*path}", get(web_subpages_v1));
+
+    #[cfg(feature = "git-raw")]
+    {
+        router = router.route(
+            "/v1/git/r/{prefix}/{label}/raw",
+            get(crate::server::git_raw::git_raw_handler),
+        );
+    }
+
+    router.with_state(config)
 }
 
 /// JSON returned by `GET /v1/version`.

@@ -166,6 +166,7 @@ pub(crate) mod hosted_migrate;
 mod permission_prompts;
 mod v1;
 mod v2;
+mod local_protect_http;
 
 #[derive(Clone)]
 pub(super) struct HttpClientApiRequest(mpsc::Sender<ClientConnection>);
@@ -324,6 +325,7 @@ impl HttpClientApi {
             .merge(hosted_migrate::routes(ApiVersion::V1))
             .merge(hosted_migrate::routes(ApiVersion::V2))
             .merge(permission_prompts::routes())
+            .merge(local_protect_http::routes())
             .layer(Extension(origin_contracts.clone()))
             .layer(Extension(pending_prompts))
             .layer(Extension(export_op_manager.clone()))
@@ -779,6 +781,10 @@ pub(super) fn build_canonical_shell_url(
             error_cause: "empty contract key in redirect target".into(),
         });
     }
+    // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+    // let _instance_id =
+    //     ContractInstanceId::from_bytes(key).map_err(|err| WebSocketApiError::InvalidParam {
+    // NEW CODE - TESTING: from_bytes → from_base58 (URL keys are base58 text)
     let _instance_id =
         ContractInstanceId::from_base58(key).map_err(|err| WebSocketApiError::InvalidParam {
             error_cause: format!("invalid contract key in redirect target: {err}"),
@@ -907,16 +913,29 @@ fn should_serve_shell_for_subpage(is_sandbox: bool, last_path: &str, fetch_dest:
     !is_sandbox && is_html_page(last_path) && fetch_dest == "document"
 }
 
-/// Returns true if the path looks like an HTML page request.
+/// Packaged website static file — see [`path_handlers::is_static_web_asset_path`].
+fn is_static_web_asset(path: &str) -> bool {
+    path_handlers::is_static_web_asset_path(path)
+}
+
+/// Returns true if the path looks like an HTML page / SPA route request.
 ///
 /// Matches `.html`/`.htm` extensions, directory-style paths (`news/`),
-/// and extensionless paths (`about/team`) that likely resolve to `index.html`.
+/// extensionless paths (`about/team`), and SPA deep links that include
+/// content filenames (`r/…/blob/main/README.md`) — but not packaged static
+/// assets under `assets/` or root web-asset files.
 fn is_html_page(path: &str) -> bool {
     let lower = path.to_lowercase();
-    lower.ends_with(".html")
-        || lower.ends_with(".htm")
-        || lower.ends_with('/')
-        || !lower.contains('.')
+    if lower.ends_with(".html") || lower.ends_with(".htm") || lower.ends_with('/') {
+        return true;
+    }
+    if !lower.contains('.') {
+        return true;
+    }
+    // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+    // !lower.contains('.') only — README.md deep links 404 on reload (#3841)
+    // NEW CODE - TESTING: SPA routes may include dots in the last segment
+    !is_static_web_asset(&lower)
 }
 
 /// Serves sandbox content (contract HTML + WS shim) inside the iframe and adds
@@ -1242,6 +1261,19 @@ mod tests {
         assert!(!is_html_page("style.css"));
         assert!(!is_html_page("image.png"));
         assert!(!is_html_page("assets/app.wasm"));
+        assert!(!is_html_page("assets/index-abc123.js"));
+    }
+
+    #[test]
+    fn is_html_page_allows_spa_deep_links_with_filenames() {
+        // GitAtlas path-router deep links include the blob filename.
+        assert!(is_html_page(
+            "r/99TmCayXn6Tm~freenet-git/blob/main/README.md"
+        ));
+        assert!(is_html_page(
+            "r/99TmCayXn6Tm~freenet-git/blob/main/package.json"
+        ));
+        assert!(is_html_page("r/x~y/tree/main/src/lib.rs"));
     }
 
     /// Regression test for freenet/freenet-core#3842.

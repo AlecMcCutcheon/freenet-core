@@ -86,6 +86,8 @@ pub(crate) struct PendingPrompt {
     pub delegate_key: String,
     pub caller: CallerIdentity,
     pub response_tx: oneshot::Sender<usize>,
+    /// Optional OAuth-style chrome for local_protect / local_protect_scope.
+    pub presentation: Option<serde_json::Value>,
 }
 
 /// Shared registry of pending permission prompts, keyed by 128-bit hex nonce.
@@ -115,6 +117,7 @@ pub(crate) struct PromptSnapshot {
     pub labels: Vec<String>,
     pub delegate_key: String,
     pub caller: CallerIdentity,
+    pub presentation: Option<serde_json::Value>,
 }
 
 /// Lifecycle event for a permission prompt. Consumed by the permission-event
@@ -400,6 +403,7 @@ impl UserInputPrompter for DashboardPrompter {
                 delegate_key: stored_delegate_key.clone(),
                 caller: stored_caller.clone(),
                 response_tx: tx,
+            presentation: None,
             },
         );
 
@@ -412,6 +416,7 @@ impl UserInputPrompter for DashboardPrompter {
             labels,
             delegate_key: stored_delegate_key,
             caller: stored_caller,
+        presentation: None,
         }));
 
         // #3820: if no dashboard tab is connected to display this prompt, the
@@ -465,6 +470,222 @@ impl UserInputPrompter for DashboardPrompter {
                 tracing::warn!(nonce = %nonce, "Permission prompt timed out after 60s");
                 None
             }
+        }
+    }
+}
+
+/// Synthetic `delegate_key` for local-protect app-grant overlays (not a WASM
+/// delegate). Shell UI can special-case this label.
+pub(crate) const LOCAL_PROTECT_PROMPT_KIND: &str = "local_protect";
+pub(crate) const LOCAL_PROTECT_SCOPE_PROMPT_KIND: &str = "local_protect_scope";
+
+fn presentation_json(
+    presentation: Option<crate::local_protect::ProtectPresentation>,
+) -> Option<serde_json::Value> {
+    presentation.map(|p| {
+        let p = crate::local_protect::sanitize_presentation(p);
+        serde_json::to_value(p).unwrap_or(serde_json::Value::Null)
+    })
+}
+
+/// Ask the operator (via the Freenet shell permission overlay) whether a
+/// website may use Protect APIs on this node. Returns `true` only when
+/// the user clicks Allow (index 0) within [`USER_INPUT_TIMEOUT`].
+///
+/// On Allow the caller is responsible for calling [`crate::local_protect::grant_app`].
+pub(crate) async fn prompt_local_protect_app_grant(
+    app_contract: &str,
+    presentation: Option<crate::local_protect::ProtectPresentation>,
+) -> bool {
+    let app = app_contract.trim();
+    if app.is_empty() {
+        return false;
+    }
+
+    let pending = pending_prompts();
+    if pending.len() >= MAX_PENDING_PROMPTS {
+        tracing::warn!(
+            target: "local_protect",
+            "too many pending prompts; denying protect grant request"
+        );
+        return false;
+    }
+
+    let message = format!(
+        "Allow this Freenet website to use pinning on THIS node?\n\n\
+         App contract:\n{app}\n\n\
+         This does not pin any contracts by itself — it only lets the website \
+         request scoped pin grants you approve (profile, vault, repos, tip packs)."
+    );
+    let message: String = message
+        .chars()
+        .take(MAX_MESSAGE_LEN)
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect();
+    let labels = vec!["Authorize".to_string(), "Cancel".to_string()];
+    let nonce = generate_nonce();
+    let (tx, rx) = oneshot::channel();
+    let stored_caller = CallerIdentity::WebApp(cap_identity_chars(app));
+    let stored_kind = LOCAL_PROTECT_PROMPT_KIND.to_string();
+    let presentation = presentation_json(presentation);
+
+    pending.insert(
+        nonce.clone(),
+        PendingPrompt {
+            message: message.clone(),
+            labels: labels.clone(),
+            delegate_key: stored_kind.clone(),
+            caller: stored_caller.clone(),
+            response_tx: tx,
+            presentation: presentation.clone(),
+        },
+    );
+    emit_prompt_event(PromptEvent::Added(PromptSnapshot {
+        nonce: nonce.clone(),
+        message,
+        labels,
+        delegate_key: stored_kind,
+        caller: stored_caller,
+        presentation,
+    }));
+
+    open_permission_page_if_needed(&nonce);
+
+    let result = tokio::time::timeout(USER_INPUT_TIMEOUT, rx).await;
+    let was_present = pending.remove(&nonce).is_some();
+    if was_present {
+        emit_prompt_event(PromptEvent::Removed {
+            nonce: nonce.clone(),
+        });
+    }
+
+    match result {
+        Ok(Ok(0)) => true,
+        Ok(Ok(_)) => false,
+        Ok(Err(_)) => false,
+        Err(_) => {
+            tracing::warn!(
+                target: "local_protect",
+                nonce = %nonce,
+                "protect app-grant prompt timed out"
+            );
+            false
+        }
+    }
+}
+
+/// Ask the operator to approve a Protect scope (Layer B). On Allow the caller
+/// creates the scope.
+pub(crate) async fn prompt_local_protect_scope_grant(
+    app_contract: &str,
+    grant_id: &str,
+    presentation: Option<crate::local_protect::ProtectPresentation>,
+) -> bool {
+    let app = app_contract.trim();
+    let grant_id = grant_id.trim();
+    if app.is_empty() || grant_id.is_empty() {
+        return false;
+    }
+
+    let pending = pending_prompts();
+    if pending.len() >= MAX_PENDING_PROMPTS {
+        tracing::warn!(
+            target: "local_protect",
+            "too many pending prompts; denying protect scope request"
+        );
+        return false;
+    }
+
+    let message = format!(
+        "Allow this website to create a Pin scope on THIS node?\n\n\
+         App contract:\n{app}\n\n\
+         Scope id:\n{grant_id}"
+    );
+    let message: String = message
+        .chars()
+        .take(MAX_MESSAGE_LEN)
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect();
+    let labels = vec!["Authorize".to_string(), "Cancel".to_string()];
+    let nonce = generate_nonce();
+    let (tx, rx) = oneshot::channel();
+    let stored_caller = CallerIdentity::WebApp(cap_identity_chars(app));
+    let stored_kind = LOCAL_PROTECT_SCOPE_PROMPT_KIND.to_string();
+    let presentation = presentation_json(presentation);
+
+    pending.insert(
+        nonce.clone(),
+        PendingPrompt {
+            message: message.clone(),
+            labels: labels.clone(),
+            delegate_key: stored_kind.clone(),
+            caller: stored_caller.clone(),
+            response_tx: tx,
+            presentation: presentation.clone(),
+        },
+    );
+    emit_prompt_event(PromptEvent::Added(PromptSnapshot {
+        nonce: nonce.clone(),
+        message,
+        labels,
+        delegate_key: stored_kind,
+        caller: stored_caller,
+        presentation,
+    }));
+
+    open_permission_page_if_needed(&nonce);
+
+    let result = tokio::time::timeout(USER_INPUT_TIMEOUT, rx).await;
+    let was_present = pending.remove(&nonce).is_some();
+    if was_present {
+        emit_prompt_event(PromptEvent::Removed {
+            nonce: nonce.clone(),
+        });
+    }
+
+    match result {
+        Ok(Ok(0)) => true,
+        Ok(Ok(_)) => false,
+        Ok(Err(_)) => false,
+        Err(_) => {
+            tracing::warn!(
+                target: "local_protect",
+                nonce = %nonce,
+                "protect scope prompt timed out"
+            );
+            false
+        }
+    }
+}
+
+fn open_permission_page_if_needed(nonce: &str) {
+    if prompt_events().receiver_count() == 0 {
+        let url = format!("http://127.0.0.1:7509/permission/{nonce}");
+        #[cfg(target_os = "macos")]
+        {
+            drop(
+                std::process::Command::new("open")
+                    .arg(&url)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn(),
+            );
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            drop(
+                std::process::Command::new("xdg-open")
+                    .arg(&url)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn(),
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = url;
         }
     }
 }
@@ -659,7 +880,8 @@ mod tests {
                     delegate_key: String::new(),
                     caller: CallerIdentity::None,
                     response_tx: tx,
-                },
+                presentation: None,
+            },
             );
         }
 
