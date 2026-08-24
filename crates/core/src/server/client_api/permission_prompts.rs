@@ -1230,6 +1230,10 @@ async fn permission_events_ws(
                 labels: entry.value().labels.clone(),
                 delegate_key: entry.value().delegate_key.clone(),
                 caller: entry.value().caller.clone(),
+                // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+                // (presentation field added upstream after our pin branch)
+                // NEW CODE - TESTING: include presentation for pin grant UI
+                presentation: entry.value().presentation.clone(),
             };
             ws_envelope("prompt_added", snapshot_to_json(&snapshot))
         })

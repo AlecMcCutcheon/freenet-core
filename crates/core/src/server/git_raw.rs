@@ -112,6 +112,10 @@ async fn get_contract_state_bytes(
             ),
             auth_token: None,
             origin_contract: None,
+            // OLD CODE - KEEP UNTIL CONFIRMED WORKING
+            // (connection_scope added upstream after our pin branch)
+            // NEW CODE - TESTING: tip-pack raw GET is local HTTP
+            connection_scope: crate::client_events::ConnectionScope::Local,
             user_context: None,
             api_version: Default::default(),
         })
@@ -128,6 +132,7 @@ async fn get_contract_state_bytes(
             req: Box::new(ClientRequest::Disconnect { cause: None }),
             auth_token: None,
             origin_contract: None,
+            connection_scope: crate::client_events::ConnectionScope::Local,
             user_context: None,
             api_version: Default::default(),
         })
